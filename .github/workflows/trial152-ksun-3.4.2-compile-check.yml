@@ -1,0 +1,112 @@
+name: Trial 152 - KSUN 3.4.2 compile-only evaluation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - trial152-ksun-3.4.2
+    paths:
+      - ".github/workflows/trial152-ksun-3.4.2-compile-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compile-check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      ARCH: arm64
+      PLATFORM_VERSION: "13"
+      ANDROID_MAJOR_VERSION: t
+      CC: clang
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      UPSTREAM_KSUN_SHA: 4c706b5938665866ebe16944a481a7b91e3396af
+    steps:
+      - name: Checkout historical Samsung source snapshot
+        uses: actions/checkout@v4
+        with:
+          ref: c9022cdf5d640d267068172fba54c12e7d58103c
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Select unmodified upstream KernelSU Next 3.4.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 KernelSU-Next
+          git -C KernelSU-Next fetch --depth 1 origin refs/tags/v3.4.2:refs/tags/v3.4.2
+          git -C KernelSU-Next checkout --detach v3.4.2
+          test "$(git -C KernelSU-Next rev-parse HEAD)" = "$UPSTREAM_KSUN_SHA"
+          test -f KernelSU-Next/kernel/Kbuild
+          test -f drivers/kernelsu/Kconfig
+          git -C KernelSU-Next status --short
+
+      - name: Install M127F build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            bc bison build-essential curl flex git libelf-dev libssl-dev python3 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Cache historical Android Clang
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchain
+          key: trial152-android-clang-r383902-linux-x64
+
+      - name: Install historical Android Clang
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/toolchain"
+          curl --fail --location --retry 5 --connect-timeout 30 --max-time 600 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android11-release/clang-r383902.tar.gz" \
+            -o /tmp/clang-r383902.tar.gz
+          tar -xf /tmp/clang-r383902.tar.gz -C "$HOME/toolchain"
+
+      - name: Verify toolchain
+        run: |
+          set -euo pipefail
+          "$HOME/toolchain/bin/clang" --version | tee clang-version.txt
+          grep -q 'clang version 11.0.1' clang-version.txt
+          echo "$HOME/toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Configure standard built-in driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          make ARCH=arm64 CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" CROSS_COMPILE="$CROSS_COMPILE" \
+            exynos850-m12nsxx_defconfig 2>&1 | tee configure.log
+          scripts/config --enable KSU --disable KSU_SUSFS
+          make ARCH=arm64 CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" CROSS_COMPILE="$CROSS_COMPILE" \
+            olddefconfig 2>&1 | tee -a configure.log
+          grep -qx 'CONFIG_KSU=y' .config
+          ! grep -q '^CONFIG_KSU_SUSFS=y' .config
+          grep -qx 'CONFIG_SECURITY_SELINUX=y' .config
+          grep -qx 'CONFIG_KPROBES=y' .config
+
+      - name: Compile driver and kernel build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          make ARCH=arm64 CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$(nproc)" prepare scripts 2>&1 | tee compile.log
+          make ARCH=arm64 CC=clang CLANG_TRIPLE="$CLANG_TRIPLE" CROSS_COMPILE="$CROSS_COMPILE" \
+            -k -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee -a compile.log
+          test -n "$(find -L drivers/kernelsu -name '*.o' -print -quit)"
+
+      - name: Upload diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M127F-TRIAL152-KSUN342-COMPILE-DIAGNOSTICS
+          path: |
+            clang-version.txt
+            configure.log
+            compile.log
+          if-no-files-found: warn
+          retention-days: 14
