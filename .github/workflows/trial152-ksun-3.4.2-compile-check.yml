@@ -35,8 +35,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git submodule update --init --depth 1 KernelSU-Next
-          git -C KernelSU-Next fetch --depth 1 origin refs/tags/v3.4.2:refs/tags/v3.4.2
+          git submodule update --init --no-recommend-shallow KernelSU-Next
+          git -C KernelSU-Next fetch --no-recurse-submodules --no-tags origin refs/tags/v3.4.2:refs/tags/v3.4.2
           git -C KernelSU-Next checkout --detach v3.4.2
           test "$(git -C KernelSU-Next rev-parse HEAD)" = "$UPSTREAM_KSUN_SHA"
           test -f KernelSU-Next/kernel/Kbuild
